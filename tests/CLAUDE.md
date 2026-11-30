@@ -18,14 +18,16 @@ The test suite. The rules that hold everywhere are in the root `CLAUDE.md`.
   which file an area belongs to.
   - `surfaces.lua`: every surface against the `surface.lua` contract (name, filetype, writes,
     read-only keys, layers, titles, statuslines, footers, virtual text), and the widgets:
-    `menu` (preview, panes beside it, search, several lists), `input`, `form`, the testcase
-    editor, the key legend, and one widget opened over another.
+    `menu` (preview, panes beside it, panes an item leaves out, `choose`, search, several
+    lists), `input`, `form`, the testcase editor, the key legend, and one widget opened over
+    another.
   - `menu.lua`: the `:Tuna` menu (statuses, `recent_layout`, the banner, the Pinned list, the
     hint, which command rows apply) and `panels`.
   - `recent.lua`: the histories, contest inference, `ignored_directories`, the state file,
     pins and `:Tuna pin`.
-  - `library.lua`: listing, guards and the marker, notes and complexity, the picker (ranking,
-    panes, size, a menu's `tags`), insertion and its indentation.
+  - `library.lua`: listing, guards and the marker, notes and complexity, directives, Markdown
+    notes (headings, blocks, languages, what `<CR>` picks), the picker (ranking, panes, size, a
+    menu's `tags`), insertion and its indentation.
   - `modes.lua`: the helper and run-setting rule end to end (availability, automatic choices,
     forcing, sidecar entries, where a helper runs), `:Tuna checker` and `:Tuna compare`, the
     runner cache against `.tuna.lua`, numbers on stress and run-all, starters offered on a

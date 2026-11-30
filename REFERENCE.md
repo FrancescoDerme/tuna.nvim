@@ -348,10 +348,20 @@ If a file has no marked snippet, it is offered whole.
 Snippets of the same name are told apart by a dimmed number.
 A snippet's notes are the comment lines right under its opening mark, up to the first blank or code line.
 From a line starting with `Complexity:` to their end, they are treated as the snippet's complexity.
+Any other line inside a snippet holding the mark is a directive.
+`// TUNALIB: needs <name>` names another snippet this one uses, one per line, and is shown after the notes.
+tuna passes over the directives it does not know, so a tool of your own reading the library can have its own.
 Typing narrows the list: name and file name matches show up first, then the snippets whose notes are matched, and then those whose code is.
 Beside the list are the snippet's notes, its complexity and its code, each in a pane of its own.
 While you type in the search box, `<Down>` and `<Up>` move the highlight through the list, `<CR>` inserts the highlighted snippet, and the pane keys (`switch_window_keys`) move between the list and the panes beside it.
 Only the code is inserted, re-indented to where the cursor is.
+
+Markdown files under `library.path` hold notes, offered whatever the current file's extension, unless every code block of a note names another language.
+A note starts at each heading of the shallowest level holding two or more, so a `#` title over `##` notes is passed over, and runs to the next heading of that level or a shallower one.
+A file whose every level holds one heading is one note, and a file with no heading is one note named after the file.
+Its directives are written in an HTML comment, `<!-- TUNALIB: needs dsu -->`.
+`<CR>` in the note's pane inserts the code block under the cursor.
+From the search box or the list, `<CR>` inserts a note's code block if it contains only one, and does nothing for a note with none or several.
 
 Since only the marked parts are copied, a library file can be a whole program whose `main` exercises its snippets, tested with [`:Tuna run`](#run) against testcases like any problem.
 A `.tuna.lua` in the library folder can keep every file's testcases in one shared folder, with `testcases_directory = "tests"`, and listing the library in `recent.ignored_directories` keeps its files out of your recent problems.

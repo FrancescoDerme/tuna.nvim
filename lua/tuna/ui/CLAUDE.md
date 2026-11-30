@@ -59,7 +59,12 @@ specific Vim error about a buffer the user never opened.
 - `adopt` sets the `tuna` filetype with `Syntax` ignored: searching the runtimepath for a syntax
   file nobody wrote, on every float, is a large part of what a menu of panes takes to open. A
   pane's colours come from `'syntax'`, set by `fill_preview`, which clears them for content with
-  no language.
+  no language. Markdown (`TREESITTER`) is the exception: `fill_preview` starts treesitter on the
+  pane where the parser is (Neovim ships it), once per buffer, as its injections colour each
+  fenced block in its own language, which the syntax file does only for
+  `g:markdown_fenced_languages`, a user's global. Nothing stops it, so a pane shows Markdown for
+  its whole life, or never: code given later to a pane that once showed Markdown would keep
+  Markdown's colours. Content of another kind gets a pane of its own (`alone`, below).
 - **Virtual text lies over what is under it** (`hl_mode = "combine"`), wherever tuna draws it
   (a blank pane's note, `note_when_empty`; the form's label; the diff's cell; the library's
   number): its own colour on the line's, so a cursorline runs beneath it, where the default would
@@ -137,7 +142,19 @@ specific Vim error about a buffer the user never opened.
   `content` then answering one table each: a
   `fit` pane is as tall as the tallest content any item gives it, at most a third of the room,
   and not drawn when none gives it any. It asks every item, as `content(idx, pane)`, so a caller
-  whose other panes cost a read answers that pane alone. `beside` puts them right of the search and the list, the
+  whose other panes cost a read answers that pane alone. A pane answered `false` is one the item
+  does not have: its window is hidden (`hide = true`, not closed, so its buffer, keys and what
+  it last drew stay, and coming back to that content draws nothing), and the pane keys pass over
+  it as over a readout. **Items of two kinds get a pane each**: an `alone` pane covers the whole
+  stack, borders between its panes included, and an item answers `false` for it or for the
+  stack (the library's note, against a snippet's notes, complexity and code). A move between
+  kinds then only hides and shows windows (`arrange`, which reconfigures only those that
+  change): no window moves or resizes, and each pane keeps its language, wrapping and colouring
+  for its life. One pane shared by both kinds, resized and switched between Markdown and code
+  on every move, costs three times a move between snippets, most of it reloading a syntax file
+  and starting treesitter again, and needs treesitter stopped, which runs the `syntaxset`
+  FileType autocmds and looks for a `tuna` syntax file nobody wrote. `beside` puts them right
+  of the search and the list, the
   whole at a given size centred as the runner UI's grid, and there the pane keys move by
   position, up and down a column and across to the pane level with most of the one left, so the
   list leads to the code and the search pane to the notes. A `readout` pane (the library's
@@ -153,6 +170,11 @@ specific Vim error about a buffer the user never opened.
   would be gone where it is needed, and always at the edge it would sit apart from a short
   label. The cells at the edge depend on how far the list is scrolled, so `WinScrolled` draws
   them again, when it was sideways;
+  `choose(idx, pane, lnum)` says what `<CR>` picks: asked before anything closes, with the
+  preview pane `<CR>` was pressed in (its place in `panes`) and the cursor line there, both nil
+  from the search or a list; nil leaves the menu open with nothing done (a note with no block
+  to insert), anything else closes it and goes to `on_choice(idx, picked)`. Without it every
+  pane picks the selection;
   `search(query)`, a one-row pane
   above the list, opened focused and typing, whose text the list is narrowed to (`shown`,
   indices into `items`, which `on_choice` and `content` still get). The list keeps the height of

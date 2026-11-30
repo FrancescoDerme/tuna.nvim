@@ -273,7 +273,15 @@ problems and remembering them. The rules that hold everywhere are in the root `C
   own comment leader (what precedes the marker on its line), up to the first that does not, so
   a blank line ends them in any language; from the line starting `Complexity:`
   to their end they are its complexity, so a complexity a formatter wrapped stays whole. They
-  are kept out of `lines`, never inserted, and `first` is the code's first line. `:Tuna lib` is
+  are kept out of `lines`, never inserted, and `first` is the code's first line. Any other line
+  inside a guard holding the marker is a **directive**, neither notes nor code, wherever it
+  stands; outside every guard it is passed over with the rest of the file. Directives are
+  how a tool reads the library (a script printing it reads `no pdf`), so tuna passes
+  over the words it does not know and warns about none. tuna reads `needs <name>`, one name
+  per line (names hold commas), shown at the end of the notes pane and searched with the notes,
+  and a name no entry has, in any case, is warned about as the picker opens (`catalogue`). It
+  is shown, never inserted: what a snippet needs sits elsewhere (outside `solve()`), so the
+  cursor is the wrong place for it. `:Tuna lib` is
   one picker, a `widgets.menu` with a `search` and its panes `beside` (`open`): the `catalogue`
   is read once when it opens, so an unclosed guard warns once, and `rank` orders a search:
   `matchfuzzy` over `name file` (case-insensitive for a lowercase query, words in any order),
@@ -293,3 +301,24 @@ problems and remembering them. The rules that hold everywhere are in the root `C
   file-then-snippet route or a telescope picker beside it: the search covers a file (its name
   finds its snippets), and telescope's preview cannot be entered to read the code. Arguments
   after `:Tuna lib` are ignored, so a mapping written with `snippet` or `search` still opens it.
+  - **Notes** are the Markdown files of the library (`parse_notes`), read for every buffer
+    whatever its extension (and never as source, a `.md` buffer included), for what needs no
+    program around it. A note starts at each heading of the shallowest level holding two or
+    more, so a lone `#` title over `##` notes is passed over while a file of `#` notes works
+    too; a file whose every level holds one heading is one note, and one with none is a note
+    named after its file, a name leaving out its heading's backticks (`log2` names it log2,
+    which is what is typed, searched and named by `needs`). A `#` inside a code block is code
+    (`blocks_of` finds the fences first), and directives sit in HTML comments, a trailing `-->`
+    cut. A note whose every block names
+    another language is left out (`speaks`: the fence's word as the buffer's extension or
+    filetype, or as an extension of that filetype, `cc`); a block naming none, or a note of
+    prose, is for every language. Its prose is searched as notes are, its blocks as code.
+    It shows in a pane of its own, `alone` over the notes, complexity and code (see
+    `lua/tuna/ui/CLAUDE.md`), Markdown and wrapped for the picker's life, `needs` closing it.
+    What `<CR>` inserts is `pick`, the menu's `choose`: in the note's pane the block under the
+    cursor (fences included), from the search or the list a note's only block, and otherwise
+    nothing, the picker left open with the cursor where it was: consistency over a guess. A
+    block is inserted whatever language it names, since pressing `<CR>` on it is the choice;
+    inserting every block of a note is not offered, as a note's blocks are often alternatives
+    (the wrong way and the right one). The sources and the notes are found in one walk
+    (`files` takes several extensions).

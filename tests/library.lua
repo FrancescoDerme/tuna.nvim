@@ -2,7 +2,8 @@
 --
 -- `:Tuna lib`: which files the library holds for a language (dotfiles and dot-directories
 -- left out at every depth, `~` in `library.path` read as the home directory), the guarded
--- snippets inside a file, what the picker lists and how a search orders it (names and
+-- snippets inside a file, their directives (`needs` shown with the notes, a name no snippet
+-- has warned about), what the picker lists and how a search orders it (names and
 -- files fuzzily, then code, spacing ignored), snippets of one name numbered, and a file
 -- with an unclosed guard warned about once however often its preview is drawn.
 
@@ -80,6 +81,325 @@ do
     t.eq("a blank line ends them, in any language", { cut.notes, cut.complexity, cut.lines[2] }, { {}, {}, "# not a note" })
     local plain = library.parse({ "// TUNALIB: x start", "// Complexities: none", "int x;", "// TUNALIB: x end" }, "TUNALIB")[1]
     t.eq("only `Complexity:` starts the complexity", { plain.notes, plain.complexity }, { { "Complexities: none" }, {} })
+end
+
+-- A line carrying the marker inside a guard, and no guard itself, is a directive: neither notes
+-- nor code, wherever it stands. tuna reads `needs`, and passes over the words it does not know.
+do
+    local directed = library.parse({
+        "// TUNALIB: inversions start",
+        "// Counts the inversions of a",
+        "// TUNALIB: needs fenwick 1D, PURQ",
+        "// Complexity: O(n log n)",
+        "// TUNALIB: no pdf",
+        "Fenwick bit(n);",
+        "    // TUNALIB: Needs dsu",
+        "ll inv = 0;",
+        "// TUNALIB: inversions end",
+    }, "TUNALIB")[1]
+    t.eq("a directive among the notes leaves them whole, and one in the code is not code", {
+        directed.notes,
+        directed.complexity,
+        directed.lines,
+        directed.first,
+    }, { { "Counts the inversions of a" }, { "O(n log n)" }, { "Fenwick bit(n);", "ll inv = 0;" }, 6 })
+    t.eq("`needs` names a snippet each, a comma and all, in any case", directed.needs, { "fenwick 1D, PURQ", "dsu" })
+    local outside = library.parse({ "// TUNALIB: needs dsu", "// TUNALIB: x start", "int x;", "// TUNALIB: x end" }, "TUNALIB")
+    t.eq("a directive outside every guard is passed over with the rest of the file", { #outside, outside[1].needs }, { 1, {} })
+end
+
+-- What a snippet needs closes its notes in the picker, is searched with them, and a name no
+-- snippet has is said as the picker opens.
+do
+    local lib = t.tempdir()
+    t.write(lib, "inversions.cpp", table.concat({
+        "// TUNALIB: inversions start",
+        "// Counts the inversions",
+        "// TUNALIB: needs Fenwick",
+        "// TUNALIB: needs segment tree",
+        "ll inv = 0;",
+        "// TUNALIB: inversions end",
+        "// TUNALIB: fenwick start",
+        "struct Fenwick {};",
+        "// TUNALIB: fenwick end",
+    }, "\n"))
+    local lcfg = vim.tbl_deep_extend("force", require("tuna.config").current_setup, { library = { path = lib } })
+    local quiet = vim.notify
+    local said = t.capture_notifications()
+    local all = library._test.catalogue(lcfg, "cpp")
+    t.eq("a name no snippet has is said, and one written in another case is found", vim.tbl_filter(function(m)
+        return m:find("needs") ~= nil
+    end, said), { "tuna: library: 'inversions' in inversions.cpp needs 'segment tree', and nothing in the library has that name." })
+    vim.notify = quiet
+    local found = vim.tbl_map(function(i)
+        return all[i].name
+    end, library._test.rank(all, "segment tree"))
+    t.eq("what a snippet needs is searched with its notes", found, { "inversions" })
+    require("tuna").setup({ library = { path = lib } })
+    local work = t.tempdir()
+    t.write(work, "main.cpp", "")
+    vim.cmd("edit " .. work .. "/main.cpp")
+    local real_menu, got = widgets.menu, nil
+    widgets.menu = function(_, _, _, _, _, preview)
+        got = preview
+    end
+    vim.notify = function() end
+    library.open()
+    vim.notify, widgets.menu = quiet, real_menu
+    t.eq("and it closes the notes in the picker", got.content(2)[1].lines, {
+        "Counts the inversions",
+        "needs Fenwick",
+        "needs segment tree",
+    })
+end
+
+-- A Markdown file holds notes: one per heading of the shallowest level holding two or more, a
+-- lone title above them passed over, deeper headings kept inside a note, a `#` in a code block no
+-- heading. A directive is written in an HTML comment, and a code block is found by its fences.
+do
+    local notes, warning = library.parse_notes({
+        "# Tips",
+        "passed over",
+        "## log2",
+        "",
+        "Use the leading zeros.",
+        "```cpp",
+        "# not a heading",
+        "int lg(ll x);",
+        "```",
+        "## pragmas",
+        "<!-- TUNALIB: needs fenwick -->",
+        "<!-- TUNALIB: no pdf -->",
+        "Wrong, then right:",
+        "~~~",
+        "#pragma GCC optimize(\"O2\")",
+        "~~~",
+        "### deeper",
+        "```C++ the right way",
+        "#pragma GCC optimize(\"O3\")",
+        "```",
+        "",
+    }, "TUNALIB")
+    t.eq("a note per heading of the level holding two, the title above them passed over", vim.tbl_map(function(n)
+        return { n.name, n.first }
+    end, notes), { { "log2", 3 }, { "pragmas", 10 } })
+    t.eq("a note holds what is under its heading, trimmed, a `#` in a block no heading", notes[1].lines, {
+        "Use the leading zeros.",
+        "```cpp",
+        "# not a heading",
+        "int lg(ll x);",
+        "```",
+    })
+    t.eq("its code blocks by their fences, with the first word of their language", vim.tbl_map(function(b)
+        return { b.from, b.to, b.lang, b.lines }
+    end, notes[2].blocks), {
+        { 2, 4, "", { "#pragma GCC optimize(\"O2\")" } },
+        { 6, 8, "c++", { "#pragma GCC optimize(\"O3\")" } },
+    })
+    t.eq("a directive in a comment is neither shown nor kept, and deeper headings stay inside", { notes[2].needs, notes[2].lines[1], notes[2].lines[5] }, {
+        { "fenwick" },
+        "Wrong, then right:",
+        "### deeper",
+    })
+    t.eq("and nothing is said of a file whose blocks all close", warning, nil)
+    local coded = library.parse_notes({ "## `log2` of an integer", "x", "## b", "y" }, "TUNALIB")
+    t.eq("a note's name leaves out the backticks of its heading's code", coded[1].name, "log2 of an integer")
+    local level = library.parse_notes({ "# a", "x", "# b", "y" }, "TUNALIB")
+    t.eq("headings of the shallowest level, two of them, are notes without a title", { level[1].name, level[2].name, level[2].lines }, { "a", "b", { "y" } })
+    local one = library.parse_notes({ "# only", "## a part", "text", "## " }, "TUNALIB")
+    t.eq("a file whose every level holds one heading is one note", { #one, one[1].name, one[1].lines }, { 1, "only", { "## a part", "text", "## " } })
+    local plain = library.parse_notes({ "just text", "```", "code" }, "TUNALIB")
+    t.eq("a file with no heading is one unnamed note, its unclosed block reaching its end", { plain[1].name, plain[1].blocks[1].to }, { nil, 3 })
+    t.eq("and a block left open is said", select(2, library.parse_notes({ "```", "code" }, "TUNALIB")), "unclosed code block")
+end
+
+-- The picker lists the notes among the snippets, those in the buffer's language: a note whose
+-- every block names another language is left out. A note shows in the code pane alone, as
+-- Markdown, the others left out, and is searched by its prose before its code.
+do
+    local lib = t.tempdir()
+    t.write(lib, "dsu.cpp", "// TUNALIB: dsu start\n// Union find\nint parent[10];\n// TUNALIB: dsu end\n")
+    t.write(lib, "tips.md", table.concat({
+        "## log2",
+        "Count the leading zeros.",
+        "```cpp",
+        "__builtin_clzll(x)",
+        "```",
+        "<!-- TUNALIB: needs dsu -->",
+        "## comparators",
+        "A strict weak ordering.",
+        "## pip",
+        "```python",
+        "print(1)",
+        "```",
+        "## loose",
+        "```",
+        "anything",
+        "```",
+        "## cc",
+        "```cc",
+        "int y;",
+        "```",
+    }, "\n"))
+    t.write(lib, "scratch.md", "no heading here\n")
+    local lcfg = vim.tbl_deep_extend("force", require("tuna.config").current_setup, { library = { path = lib } })
+    local real_dir, walks = vim.fs.dir, 0
+    vim.fs.dir = function(...)
+        walks = walks + 1
+        return real_dir(...)
+    end
+    local all = library._test.catalogue(lcfg, "cpp")
+    vim.fs.dir = real_dir
+    t.eq("the sources and the notes are found in one walk of the library", walks, 1)
+    local function found(query)
+        return vim.tbl_map(function(i)
+            return all[i].name
+        end, library._test.rank(all, query))
+    end
+    t.eq("notes are listed with the snippets, a note in another language left out", found(""), {
+        "cc",
+        "comparators",
+        "dsu",
+        "log2",
+        "loose",
+        "scratch.md",
+    })
+    t.eq("a note is searched by its prose before its code", { found("leading zeros"), found("clzll") }, { { "log2" }, { "log2" } })
+    t.eq("and a Python buffer is offered the Python note, not the C++ ones", vim.tbl_map(function(e)
+        return e.name
+    end, library._test.catalogue(lcfg, "py")), { "comparators", "loose", "pip", "scratch.md" })
+
+    local log2 = all[4]
+    require("tuna").setup({ library = { path = lib } })
+    local work = t.tempdir()
+    t.write(work, "main.cpp", "")
+    vim.cmd("edit " .. work .. "/main.cpp")
+    local real_menu, got = widgets.menu, nil
+    widgets.menu = function(_, _, _, _, _, preview)
+        got = preview
+    end
+    library.open()
+    widgets.menu = real_menu
+    local panes, own = got.content(4), got.panes[4]
+    t.eq("a note leaves a snippet's three panes out for one of its own, what it needs closing it", {
+        panes[1],
+        panes[2],
+        panes[3],
+        panes[4].title,
+        panes[4].lines,
+    }, {
+        false,
+        false,
+        false,
+        "tips.md:1",
+        { "Count the leading zeros.", "```cpp", "__builtin_clzll(x)", "```", "", "needs dsu" },
+    })
+    t.eq("which stands alone over them, as wrapped Markdown to select from", { own.alone, own.filetype, own.wrap, own.selectable }, {
+        true,
+        "markdown",
+        true,
+        true,
+    })
+    t.eq("and a snippet leaves the note's out", got.content(3)[4], false)
+
+    -- What <CR> inserts: a snippet whole from anywhere; a note's only block from the list, the
+    -- block under the cursor in its pane, and nothing else.
+    local pick = library._test.pick
+    t.eq("a snippet is itself from the list or any pane", { pick(all[3]) == all[3], pick(all[3], 1, 1) == all[3] }, { true, true })
+    t.eq("a note's only block, from the list", pick(log2).lines, { "__builtin_clzll(x)" })
+    t.eq("in its pane, the block under the cursor, its fences included", { pick(log2, 4, 2).lines, pick(log2, 4, 4).lines }, {
+        { "__builtin_clzll(x)" },
+        { "__builtin_clzll(x)" },
+    })
+    t.eq("and nothing on its prose, nor for a note without a block", { pick(log2, 4, 1), pick(all[2]) }, {})
+    local two = library.parse_notes({ "```", "a", "```", "```", "b", "```" }, "TUNALIB")[1]
+    two.note = true
+    t.eq("nor from the list for a note of two blocks, while its pane picks either", { pick(two), pick(two, 4, 5).lines }, { nil, { "b" } })
+end
+
+-- Through the picker: <CR> inserts what is picked, and a note with nothing to insert leaves it
+-- open with the cursor where it was. The note's pane is coloured by treesitter, whose
+-- injections colour its blocks, and a snippet's by its language's syntax again.
+do
+    local lib = t.tempdir()
+    t.write(lib, "dsu.cpp", "// TUNALIB: dsu start\nint parent[10];\n// TUNALIB: dsu end\n")
+    t.write(lib, "tips.md", "## one\n```cpp\nint one;\n```\n## two\nfirst\n```\nint a;\n```\nthen\n```\nint b;\n```\n")
+    require("tuna").setup({ library = { path = lib } })
+    local work = t.tempdir()
+    t.write(work, "main.cpp", "")
+    local quiet = vim.notify
+    vim.notify = function() end
+    local function keys(k)
+        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(k, true, false, true), "x", false)
+    end
+    local function float(title)
+        for _, win in ipairs(vim.api.nvim_list_wins()) do
+            local c = vim.api.nvim_win_get_config(win).title
+            if c and vim.trim(c[1][1]) == title then
+                return win
+            end
+        end
+    end
+    local function fresh()
+        vim.cmd("edit! " .. work .. "/main.cpp")
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "x" })
+        return vim.api.nvim_get_current_buf()
+    end
+    local buf = fresh()
+    keys("<Cmd>lua require('tuna.workspace.library').open()<CR>one<CR>")
+    t.eq("a note's only block is inserted from the search", vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "x", "int one;" })
+    buf = fresh()
+    keys("<Cmd>lua require('tuna.workspace.library').open()<CR>two<CR>")
+    t.ok("a note of two blocks leaves the picker open", float("library") ~= nil)
+    local pane = float("tips.md:5")
+    local note_buf = vim.api.nvim_win_get_buf(pane)
+    t.eq("its pane coloured by treesitter, wrapping its prose", {
+        vim.treesitter.highlighter.active[note_buf] ~= nil,
+        vim.wo[pane].wrap,
+        vim.wo[pane].linebreak,
+    }, { true, true, true })
+    keys("<C-l>")
+    t.eq("<CR> on its prose does nothing, the cursor kept", { float("library") ~= nil, vim.api.nvim_win_get_cursor(0) }, { true, { 1, 0 } })
+    keys("<CR>")
+    t.ok("still open", float("library") ~= nil and vim.api.nvim_get_current_win() == pane)
+    keys("7G<CR>")
+    t.eq("and on a block it inserts that block", { float("library"), vim.api.nvim_buf_get_lines(buf, 0, -1, false) }, { nil, { "x", "int b;" } })
+    -- Moving between kinds only hides and shows the two panes: each keeps its language and its
+    -- wrapping, and the note's its treesitter, started once. Coming back to the note it showed,
+    -- a pane hidden draws nothing.
+    local real_start, starts = vim.treesitter.start, 0
+    vim.treesitter.start = function(...)
+        starts = starts + 1
+        return real_start(...)
+    end
+    keys("<Cmd>lua require('tuna.workspace.library').open()<CR><Down>")
+    local note_win = float("tips.md:1")
+    local note_buf = vim.api.nvim_win_get_buf(note_win)
+    local tick = vim.b[note_buf].changedtick
+    keys("<Up>")
+    local code_win = float("dsu.cpp:2")
+    local code_buf = vim.api.nvim_win_get_buf(code_win)
+    t.eq("a snippet hides the note's pane and shows its code as its language, unwrapped", {
+        vim.api.nvim_win_get_config(note_win).hide,
+        vim.api.nvim_win_get_config(code_win).hide,
+        vim.treesitter.highlighter.active[code_buf] ~= nil,
+        vim.bo[code_buf].syntax,
+        vim.wo[code_win].wrap,
+    }, { true, false, false, "cpp", false })
+    keys("<Down>")
+    t.eq("back on the note it showed, its pane is shown as it was, nothing drawn", {
+        vim.api.nvim_win_get_config(note_win).hide,
+        vim.b[note_buf].changedtick,
+    }, { false, tick })
+    keys("<Up><Down><Down>")
+    t.eq("and on another note, its treesitter is the one started first", {
+        float("tips.md:5") == note_win,
+        vim.treesitter.highlighter.active[note_buf] ~= nil,
+        starts,
+    }, { true, true, 1 })
+    vim.treesitter.start = real_start
+    keys("<Esc>")
+    vim.notify = quiet
 end
 
 -- What the picker lists, and what a search keeps of it, in order.
@@ -175,14 +495,14 @@ do
         width = math.floor(cols * 0.7 + 0.5),
         height = math.floor(rows * 0.5 + 0.5),
     })
-    t.eq("beside the list, notes and complexity that fit over the code", {
+    t.eq("beside the list, notes and complexity that fit over the code, and a note's pane over them", {
         vim.tbl_map(function(p)
-            return { p.title, p.fit, p.wrap }
+            return { p.title, p.fit, p.wrap, p.alone }
         end, pv.panes),
-    }, { { { "notes", true, true }, { "complexity", true, true }, {} } })
-    t.eq("and only the code is selected from", vim.tbl_map(function(p)
+    }, { { { "notes", true, true }, { "complexity", true, true }, {}, { nil, nil, true, true } } })
+    t.eq("and only the code and a note are selected from", vim.tbl_map(function(p)
         return p.selectable == true
-    end, pv.panes), { false, false, true })
+    end, pv.panes), { false, false, true, true })
     local sieve = pv.content(2)
     t.eq("an entry's notes, its complexity without the label, and its code", {
         sieve[1].lines,

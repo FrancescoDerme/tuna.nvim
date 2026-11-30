@@ -226,6 +226,8 @@ local MENU_LIST_SHARE, MENU_MIN_ROWS = 0.3, 5
 local PANE_STEP = 2
 
 local preview_ns = api.nvim_create_namespace("tuna_preview")
+-- The languages a preview colours with treesitter rather than 'syntax' (see `fill_preview`).
+local TREESITTER = { markdown = true }
 
 ---Put content into a read-only preview pane: the lines, the syntax colouring and the
 ---border title. The single place that knows how such a pane is filled, so a fixed
@@ -255,7 +257,14 @@ local function fill_preview(bufnr, winid, data, defaults)
     -- no language as whatever the row before it was. Set only when it changes, as it reloads
     -- the syntax file.
     local ft = data.filetype or defaults.filetype or ""
-    if vim.bo[bufnr].syntax ~= ft then
+    -- Markdown is coloured by treesitter where its parser is (Neovim ships it), whose
+    -- injections colour each fenced block in its own language: the syntax file colours none of
+    -- them unless the user lists them in `g:markdown_fenced_languages`. Tried once per pane, which
+    -- keeps that language for its life (see `lua/tuna/ui/CLAUDE.md`), else `syntax` colours it.
+    if TREESITTER[ft] and vim.b[bufnr].tuna_treesitter == nil then
+        vim.b[bufnr].tuna_treesitter = pcall(vim.treesitter.start, bufnr, ft)
+    end
+    if not vim.b[bufnr].tuna_treesitter and vim.bo[bufnr].syntax ~= ft then
         pcall(function()
             vim.bo[bufnr].syntax = ft
         end)
@@ -743,8 +752,12 @@ end
 ---  right of the search and list rather than under them, the whole float this size, borders
 ---  included, centred as the runner UI's grid is (not with a `notice`); `list_width` pins the
 ---  list's, for rows that arrive once it is open
+---@field alone boolean? a pane filling the column by itself, over the others, for items of
+---  another kind (the library's notes): an item answers `false` for it or for the others. Not
+---  every pane
 ---@field content (fun(idx: integer, pane: integer?): table)? `{ title, lines, filetype, highlights }`,
----  or with `panes` a list of them, of which a call naming one `pane` needs only that one
+---  or with `panes` a list of them, of which a call naming one `pane` needs only that one. A
+---  pane answered `false` is one the item does not have, hidden while the item is shown
 
 ---@class tuna.MenuList
 ---@field title string its window's title, padded
@@ -756,7 +769,8 @@ end
 ---@class tuna.MenuWidget
 ---@field ui_visible boolean
 ---@field items string[]
----@field on_choice fun(idx: integer)?
+---@field on_choice fun(idx: integer, picked: any?)?
+---@field choose (fun(idx: integer, pane: integer?, lnum: integer?): any)?
 ---@field on_close fun()?
 ---@field restore_winid integer?
 ---@field lists tuna.MenuList[] the lists, top to bottom: one, or one per `opts.lists` title
@@ -765,9 +779,9 @@ end
 ---@field preview tuna.MenuPreview?
 ---@field preview_idx integer? the item the preview shows
 ---@field row integer? the row of list `at` the cursor starts on
----@field previews { win: integer, buf: integer, i: integer, readout: boolean?, drawn: table? }[] the
----  preview panes drawn, top to bottom, `i` being the pane's place in `preview.panes` and `drawn`
----  what it shows
+---@field previews { win: integer, buf: integer, i: integer, readout: boolean?, drawn: table|false?, hidden: boolean? }[]
+---  the preview panes drawn, top to bottom, `i` being the pane's place in `preview.panes`,
+---  `drawn` what it shows, or last showed while `hidden` (`false`: nothing yet)
 ---@field notice { title: string?, lines: string[] }?
 ---@field notice_win integer?
 ---@field notice_buf integer?
@@ -844,6 +858,10 @@ end
 ---  unused): one search narrows them all, and the selection is in one of them at a time
 ---@field tags table<integer, string>? dimmed text after an item's label, by its index in
 ---  `items`, drawn beside the row rather than in it, and going wherever a search moves the item
+---@field choose (fun(idx: integer, pane: integer?, lnum: integer?): any)? what `<CR>` picks of
+---  item `idx`, pressed in preview pane `pane` (its place in `preview.panes`) on line `lnum`,
+---  or in the search or a list (both nil): nil leaves the menu open with nothing done, anything
+---  else closes it and is handed to `on_choice` after the index
 
 ---Open a generic single-choice menu. `on_choice`
 ---receives the 1-based index of the picked item. An optional `preview` renders a
@@ -854,7 +872,8 @@ end
 ---(`sequence_width`).
 ---@param items string[]? menu labels, or `nil` to re-render after a resize
 ---@param title string? floating window title
----@param on_choice fun(idx: integer)? called with the chosen index
+---@param on_choice fun(idx: integer, picked: any?)? called with the chosen index, and what
+---  `opts.choose` picked of it
 ---@param restore_winid integer? window to refocus once the menu closes
 ---@param on_close fun()? called when the menu is dismissed without a choice (Esc /
 ---  window closed) — so a caller that must always continue (e.g. download's batch
@@ -925,6 +944,7 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
         menu.list_of = opts.lists and opts.lists.of or nil
         menu.at = nil
         menu.on_choice = on_choice
+        menu.choose = opts.choose
         menu.on_close = on_close
         menu.restore_winid = restore_winid
         menu.preview = preview
@@ -946,6 +966,13 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
     local lists = menu.lists
     -- The preview's panes, top to bottom: its own, or the preview itself as the one pane.
     local specs = pv and (pv.panes or { pv }) or {}
+    -- The panes stacked down the column, in order: all but those `alone`, which cover them.
+    local stack = {}
+    for i, spec in ipairs(specs) do
+        if not spec.alone then
+            stack[#stack + 1] = i
+        end
+    end
     local beside = pv and pv.beside
 
     ---The list item `idx` goes in.
@@ -1098,7 +1125,11 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
         end
         local out = {}
         for i = 1, #specs do
-            out[i] = got and got[i] or { lines = {} }
+            if got and got[i] == false then
+                out[i] = false
+            else
+                out[i] = got and got[i] or { lines = {} }
+            end
         end
         return out
     end
@@ -1115,7 +1146,12 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
         end
         local out = item_data(idx)
         if not idx then
-            out[#specs] = { title = "no match", lines = {} }
+            for i, spec in ipairs(specs) do
+                if spec.alone then
+                    out[i] = false
+                end
+            end
+            out[stack[#stack]] = { title = "no match", lines = {} }
         end
         return out
     end
@@ -1211,14 +1247,15 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
     end
 
     ---The rows a `fit` pane takes: as many as the tallest content any item gives it, up to
-    ---`cap`, and none when no item gives it any.
+    ---`cap`, and none when no item gives it any. An item without the pane gives it none.
     ---@param i integer the pane's place in `specs`
     ---@param cap integer
     ---@return integer
     local function fit_rows(i, cap)
         local most = 0
         for idx = 1, #menu.items do
-            most = math.max(most, wrapped_rows(item_data(idx, i)[i].lines or {}, pane_w))
+            local data = item_data(idx, i)[i]
+            most = math.max(most, data and wrapped_rows(data.lines or {}, pane_w) or 0)
             if most >= cap then
                 return cap
             end
@@ -1227,22 +1264,35 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
     end
 
     ---Each preview pane's height in a column of `room` rows, borders included: a pane with a
-    ---`height` keeps it, a `fit` one fits, and the last pane takes the rest when it follows
-    ---the list, else is as tall as its lines. A pane given no rows is not drawn.
+    ---`height` keeps it, a `fit` one fits, and the last of the stack takes the rest when it
+    ---follows the list, else is as tall as its lines; an `alone` one is the whole stack. A pane
+    ---given no rows is not drawn.
     ---@param room integer
     ---@return integer[]
     local function pane_heights(room)
         local heights, left = {}, room
-        for i = 1, #specs - 1 do
+        for k = 1, #stack - 1 do
+            local i = stack[k]
             local spec = specs[i]
             heights[i] = spec.height or (spec.fit and fit_rows(i, math.floor(room / 3))) or 0
             if heights[i] > 0 then
                 left = left - (heights[i] + PANE_STEP)
             end
         end
-        local last = specs[#specs]
+        local last = stack[#stack]
         local avail = math.max(1, left - PANE_STEP)
-        heights[#specs] = math.max(1, math.min(last.height or (pv.content and avail) or #shown[#specs].lines, avail))
+        local own = shown[last] and shown[last].lines or {}
+        heights[last] = math.max(1, math.min(specs[last].height or (pv.content and avail) or #own, avail))
+        -- An `alone` pane covers the whole stack, the borders between its panes included.
+        local span = -PANE_STEP
+        for _, i in ipairs(stack) do
+            span = span + (heights[i] > 0 and (heights[i] + PANE_STEP) or 0)
+        end
+        for i, spec in ipairs(specs) do
+            if spec.alone then
+                heights[i] = span
+            end
+        end
         return heights
     end
 
@@ -1300,8 +1350,8 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
                 -- its content changes with every keypress and a jumping float is worse than
                 -- an over-tall one. Otherwise the pane is as tall as its content.
                 heights = pane_heights(budget - used)
-                for _, h in ipairs(heights) do
-                    stacked = stacked + (h > 0 and (h + PANE_STEP) or 0)
+                for _, i in ipairs(stack) do
+                    stacked = stacked + (heights[i] > 0 and (heights[i] + PANE_STEP) or 0)
                 end
             end
             local total = (nt and (nt_h + PANE_STEP) or 0) + (sr and (1 + PANE_STEP) or 0) + used + stacked
@@ -1381,6 +1431,19 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
         return l.shown[api.nvim_win_get_cursor(l.win)[1]]
     end
 
+    ---Hide the panes `data` leaves out (`false`) and show the others, reconfiguring only the
+    ---windows that change, so moving between items of one kind repaints nothing.
+    ---@param data (table|false)[] what each pane shows, in the order of `specs`
+    local function arrange(data)
+        for _, p in ipairs(menu.previews) do
+            local hide = data[p.i] == false
+            if (p.hidden or false) ~= hide and api.nvim_win_is_valid(p.win) then
+                api.nvim_win_set_config(p.win, { hide = hide })
+            end
+            p.hidden = hide
+        end
+    end
+
     ---Show the preview of the item selected, unless it shows that item already.
     ---With `again`, the item's panes are asked again even when it is the one shown, for content
     ---that follows what is typed; a pane whose content is what it shows is left as it is, read
@@ -1396,10 +1459,14 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
         end
         menu.preview_idx = idx
         local data = preview_data(idx)
+        arrange(data)
+        -- A pane hidden keeps what it last showed, so coming back to the item it showed draws
+        -- nothing.
         for _, p in ipairs(menu.previews) do
-            if not vim.deep_equal(p.drawn, data[p.i]) then
-                p.drawn = data[p.i]
-                fill_preview(p.buf, p.win, data[p.i], specs[p.i])
+            local d = data[p.i]
+            if d and not vim.deep_equal(p.drawn, d) then
+                p.drawn = d
+                fill_preview(p.buf, p.win, d, specs[p.i])
             end
         end
     end
@@ -1420,6 +1487,7 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
     end
 
     menu.previews = {}
+    local column_top = pv_row
     for i, spec in ipairs(specs) do
         if heights[i] > 0 then
             local buf = api.nvim_create_buf(false, true)
@@ -1428,7 +1496,7 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
             local win = open_float(buf, false, {
                 width = pane_w,
                 height = heights[i],
-                row = pv_row,
+                row = spec.alone and column_top or pv_row,
                 col = pane_col,
                 border = cfg.floating_border,
                 border_highlight = cfg.floating_border_highlight,
@@ -1440,11 +1508,16 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
             })
             vim.wo[win].linebreak = spec.wrap == true
             surface.follow_cursorline(win)
-            fill_preview(buf, win, shown[i], spec)
+            if shown[i] then
+                fill_preview(buf, win, shown[i], spec)
+            end
             menu.previews[#menu.previews + 1] = { win = win, buf = buf, i = i, readout = spec.readout, drawn = shown[i] }
-            pv_row = pv_row + heights[i] + PANE_STEP
+            if not spec.alone then
+                pv_row = pv_row + heights[i] + PANE_STEP
+            end
         end
     end
+    arrange(shown)
     menu.preview_idx = sel.shown[start_row]
 
     if sr then
@@ -1467,7 +1540,8 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
     menu.ui_visible = true
 
     ---@param idx integer? chosen index, or nil if cancelled
-    local function close(idx)
+    ---@param picked any? what `choose` picked of it
+    local function close(idx, picked)
         if not menu.ui_visible then
             return
         end
@@ -1487,7 +1561,7 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
             api.nvim_set_current_win(menu.restore_winid)
         end
         if idx and menu.on_choice then
-            menu.on_choice(idx)
+            menu.on_choice(idx, picked)
         elseif not idx and menu.on_close then
             menu.on_close()
         end
@@ -1541,13 +1615,25 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
         relist()
     end
 
-    ---Choose the item selected, if there is one.
-    local function submit()
+    ---Choose the item selected, if there is one, and what `choose` picks of it from preview pane
+    ---`pane` (nil: the search or a list), at the cursor there. Nothing picked leaves the menu as
+    ---it is.
+    ---@param pane { win: integer, i: integer }?
+    local function submit(pane)
         refilter()
         local idx = selected()
-        if idx then
-            close(idx)
+        if not idx then
+            return
         end
+        local picked
+        if menu.choose then
+            local lnum = pane and api.nvim_win_is_valid(pane.win) and api.nvim_win_get_cursor(pane.win)[1] or nil
+            picked = menu.choose(idx, pane and pane.i, lnum)
+            if picked == nil then
+                return
+            end
+        end
+        close(idx, picked)
     end
 
     ---Move the selection within the list holding it, from whichever pane the key was pressed
@@ -1604,17 +1690,24 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
         panes[#panes + 1] = p
     end
     for _, p in ipairs(panes) do
-        map_keys(mappings.submit, p.buf == menu.search_buf and { "n", "i" } or "n", p.buf, submit)
+        map_keys(mappings.submit, p.buf == menu.search_buf and { "n", "i" } or "n", p.buf, function()
+            submit(p.i and p or nil)
+        end)
         map_cancel(p.buf, function()
             close(nil)
         end, { normal = mappings.close })
     end
 
-    local scrolled = menu.previews[#menu.previews]
-    if scrolled then
-        -- Scroll the preview, its last pane, without leaving the menu.
+    if #menu.previews > 0 then
+        -- Scroll the preview, its last pane shown, without leaving the menu.
         local function scroll(key)
-            if api.nvim_win_is_valid(scrolled.win) then
+            local scrolled
+            for _, p in ipairs(menu.previews) do
+                if not p.hidden then
+                    scrolled = p
+                end
+            end
+            if scrolled and api.nvim_win_is_valid(scrolled.win) then
                 api.nvim_win_call(scrolled.win, function()
                     vim.cmd("normal! " .. api.nvim_replace_termcodes(key, true, false, true))
                 end)
@@ -1665,12 +1758,12 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
         local left = vim.list_slice(panes, 1, #panes - #menu.previews)
         local columns = beside and { left, menu.previews } or { panes }
         ---The pane `dcol` columns and `drow` rows away from column `c`'s pane `k`, passing
-        ---over a readout.
+        ---over a readout and a pane the item shown does not have.
         local function neighbour(c, k, dcol, drow)
             if drow ~= 0 or not beside then
                 local delta = beside and drow or (dcol + drow)
                 local j = k + delta
-                while columns[c][j] and columns[c][j].readout do
+                while columns[c][j] and (columns[c][j].readout or columns[c][j].hidden) do
                     j = j + delta
                 end
                 return columns[c][j]
@@ -1689,7 +1782,7 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
             for _, p in ipairs(other) do
                 local top, bottom = span(p)
                 local shared = math.min(to, bottom) - math.max(from, top)
-                if not p.readout and (not most or shared > most) then
+                if not (p.readout or p.hidden) and (not most or shared > most) then
                     found, most = p, shared
                 end
             end
@@ -1764,6 +1857,9 @@ function M.menu(items, title, on_choice, restore_winid, on_close, preview, opts)
 
     -- A resize puts focus back where it was.
     local focused = menu.focus_pane == "preview" and menu.previews[menu.focus_preview or 1]
+    if focused and focused.hidden then
+        focused = lists[menu.at].win and lists[menu.at] or nil
+    end
     if focused then
         api.nvim_set_current_win(focused.win)
     elseif menu.focus_pane == "list" and sr then

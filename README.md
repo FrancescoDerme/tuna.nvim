@@ -114,6 +114,21 @@ Beside the list are the highlighted snippet's notes, its complexity and its code
 Only the code is inserted.
 Since only the marked parts are copied, each library file can also be a program that tests its snippets against testcases, as the [reference](REFERENCE.md#lib) explains.
 
+Markdown files in the library hold notes, for what needs no program around it, such as the right way to take a logarithm:
+
+````markdown
+## log2 of an integer
+
+`log2()` is off for large values, count the leading zeros instead:
+
+```cpp
+int lg(long long x) { return 63 - __builtin_clzll(x | 1); }
+```
+````
+
+Each section heading in a Markdown file starts a note.
+Notes can be searched and their code can be inserted in the current buffer, just like a snippet.
+
 ### Run modes and scaffolding
 
 `:Tuna run` can do four different things based on helper programs discovered by filename beside your solution.

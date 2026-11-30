@@ -339,7 +339,10 @@ M.defaults = {
     -- Everything outside the guards (includes, `main`, scratch code) is ignored, and
     -- the guards work in any language since they are recognized anywhere in a line. The
     -- comment lines right under a start guard are the snippet's notes, shown beside it and
-    -- never inserted, and from a line starting `Complexity:` on, its complexity.
+    -- never inserted, and from a line starting `Complexity:` on, its complexity. Any
+    -- other line inside a guard carrying `marker` is a directive: `needs <name>` names a
+    -- snippet this one uses without holding it, shown after its notes. Markdown files in
+    -- the library are notes, one per heading, inserted a code block at a time.
     -- `:Tuna lib` lists every snippet, and every file with no guards whole, and narrows
     -- the list as you type: names and files first, then notes, then code.
     library = {

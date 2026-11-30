@@ -894,6 +894,109 @@ do
     close_layer(80)
 end
 
+-- A pane an item answers `false` is one it does not have, hidden while it is shown. An `alone`
+-- pane covers the whole column, for items of another kind, so moving between kinds only hides
+-- and shows windows: none moves or resizes. The pane keys pass over a hidden pane. `choose`
+-- decides what `<CR>` picks, from the list or a pane at its cursor line, nothing picked leaving
+-- the menu open.
+do
+    local items = { "snippet", "note" }
+    local chosen, asked
+    function _G.tuna_open_some(choose)
+        chosen, asked = nil, {}
+        widgets.menu(items, "a library", function(i, picked)
+            chosen = { i, picked }
+        end, nil, nil, {
+            beside = { width = 62, height = 17 },
+            panes = {
+                { title = "Notes", fit = true, wrap = true },
+                { title = "Glance", fit = true, readout = true },
+                {},
+                { alone = true, wrap = true },
+            },
+            content = function(i)
+                if items[i] == "note" then
+                    return { false, false, false, { title = "note", lines = { "prose", "code", "more" } } }
+                end
+                return { { lines = { "first", "second" } }, { lines = { "O(1)" } }, { title = "code", lines = { "x" } }, false }
+            end,
+        }, {
+            search = function()
+                return { 1, 2 }
+            end,
+            choose = choose,
+        })
+    end
+    local function keys(k)
+        api.nvim_feedkeys(api.nvim_replace_termcodes(k, true, false, true), "x", false)
+    end
+    local function win_of(title)
+        for _, f in ipairs(floats()) do
+            local t = api.nvim_win_get_config(f.win).title
+            if t and vim.trim(t[1][1]) == title then
+                return f.win
+            end
+        end
+    end
+    keys("<Cmd>lua tuna_open_some()<CR><Esc>")
+    local notes, glance, code = win_of("Notes"), win_of("Glance"), win_of("code")
+    local note
+    for _, f in ipairs(floats()) do
+        if not vim.tbl_contains({ notes, glance, code }, f.win) and api.nvim_win_get_config(f.win).hide then
+            note = f.win
+        end
+    end
+    local function geometry(w)
+        local c = api.nvim_win_get_config(w)
+        return { c.row, c.height }
+    end
+    local function hidden()
+        return vim.tbl_map(function(w)
+            return api.nvim_win_get_config(w).hide
+        end, { notes, glance, code, note })
+    end
+    local before = vim.tbl_map(geometry, { notes, glance, code })
+    ok("an item of the stack hides the pane standing alone", note ~= nil and vim.deep_equal(hidden(), { false, false, false, true }), vim.inspect(hidden()))
+    local code_bottom = api.nvim_win_get_config(code).row + api.nvim_win_get_height(code)
+    ok(
+        "which covers the whole stack, from its top to its bottom",
+        vim.deep_equal(geometry(note), { api.nvim_win_get_config(notes).row, code_bottom - api.nvim_win_get_config(notes).row }),
+        vim.inspect({ geometry(note), before })
+    )
+    keys("<Down>")
+    ok("an item without the stack hides it and shows the pane alone", vim.deep_equal(hidden(), { true, true, true, false }), vim.inspect(hidden()))
+    ok("and its pane shows it", api.nvim_buf_get_lines(api.nvim_win_get_buf(note), 0, -1, false)[1] == "prose")
+    _G.tuna_probe = {}
+    keys("<C-l><Cmd>lua tuna_note()<CR><C-k><Cmd>lua tuna_note()<CR>")
+    ok("the pane keys pass over the panes hidden", vim.deep_equal(tuna_probe, { "note n", "note n" }), vim.inspect(tuna_probe))
+    keys("<C-h><Up>")
+    ok(
+        "an item of the stack shows it again, and no window moved or resized",
+        vim.deep_equal(hidden(), { false, false, false, true }) and vim.deep_equal(vim.tbl_map(geometry, { notes, glance, code }), before),
+        vim.inspect({ hidden(), vim.tbl_map(geometry, { notes, glance, code }), before })
+    )
+    keys("<CR>")
+    ok("without `choose`, <CR> picks the item and nothing else", vim.deep_equal(chosen, { 1 }), vim.inspect(chosen))
+
+    -- `choose` is asked with the pane and line `<CR>` was pressed on, nil from the list.
+    local function choose(i, pane, lnum)
+        asked[#asked + 1] = { i, pane, lnum }
+        if items[i] == "note" then
+            return pane and lnum == 2 and "the code" or nil
+        end
+        return "whole"
+    end
+    _G.tuna_choose = choose
+    keys("<Cmd>lua tuna_open_some(tuna_choose)<CR><Down><CR>")
+    ok("what `choose` gives nothing for leaves the menu open, with nothing chosen", chosen == nil and win_of("note") ~= nil, vim.inspect(chosen))
+    keys("<C-l><CR>")
+    ok("nor on a line of a pane it gives nothing for", chosen == nil and win_of("note") ~= nil, vim.inspect(chosen))
+    keys("j<CR>")
+    ok("on one it gives something for, the menu closes and hands it on", vim.deep_equal(chosen, { 2, "the code" }) and win_of("note") == nil, vim.inspect(chosen))
+    ok("asked with the pane and its line, or nothing from the list", vim.deep_equal(asked, { { 2 }, { 2, 4, 1 }, { 2, 4, 2 } }), vim.inspect(asked))
+    close_layer(80)
+end
+
 -- Several lists under one search, stacked in the left column: a list as tall as its items up
 -- to its share, the last the rest, and one holding none not drawn. One search narrows them all,
 -- the selection going to the list holding what it found first, and the list keys go round
