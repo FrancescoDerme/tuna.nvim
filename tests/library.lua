@@ -153,9 +153,8 @@ do
     })
 end
 
--- A Markdown file holds notes: one per heading of the shallowest level holding two or more, a
--- lone title above them passed over, deeper headings kept inside a note, a `#` in a code block no
--- heading. A directive is written in an HTML comment, and a code block is found by its fences.
+-- A Markdown file holds notes: one per `##` heading, a `#` title above them passed over, deeper
+-- headings kept inside a note, a `#` in a code block no heading. A directive is written in an HTML comment, and a code block is found by its fences.
 do
     local notes, warning = library.parse_notes({
         "# Tips",
@@ -180,7 +179,7 @@ do
         "```",
         "",
     }, "TUNALIB")
-    t.eq("a note per heading of the level holding two, the title above them passed over", vim.tbl_map(function(n)
+    t.eq("a note per `##` heading, the `#` title above them passed over", vim.tbl_map(function(n)
         return { n.name, n.first }
     end, notes), { { "log2", 3 }, { "pragmas", 10 } })
     t.eq("a note holds what is under its heading, trimmed, a `#` in a block no heading", notes[1].lines, {
@@ -204,10 +203,14 @@ do
     t.eq("and nothing is said of a file whose blocks all close", warning, nil)
     local coded = library.parse_notes({ "## `log2` of an integer", "x", "## b", "y" }, "TUNALIB")
     t.eq("a note's name leaves out the backticks of its heading's code", coded[1].name, "log2 of an integer")
-    local level = library.parse_notes({ "# a", "x", "# b", "y" }, "TUNALIB")
-    t.eq("headings of the shallowest level, two of them, are notes without a title", { level[1].name, level[2].name, level[2].lines }, { "a", "b", { "y" } })
-    local one = library.parse_notes({ "# only", "## a part", "text", "## " }, "TUNALIB")
-    t.eq("a file whose every level holds one heading is one note", { #one, one[1].name, one[1].lines }, { 1, "only", { "## a part", "text", "## " } })
+    local titled = library.parse_notes({ "# Notes", "", "## log2", "text", "### why", "more", "# Part", "## b", "y" }, "TUNALIB")
+    t.eq("a lone `##` under a title is a note, and a `#` ends it", vim.tbl_map(function(n)
+        return { n.name, n.lines }
+    end, titled), { { "log2", { "text", "### why", "more" } }, { "b", { "y" } } })
+    local one = library.parse_notes({ "# only", "intro", "# more", "### a part", "text", "## " }, "TUNALIB")
+    t.eq("a file with no `##` is one note named by its first `#`", { #one, one[1].name, one[1].lines }, { 1, "only", { "intro", "# more", "### a part", "text", "## " } })
+    local deep = library.parse_notes({ "### a", "x", "### b", "y" }, "TUNALIB")
+    t.eq("and with no `#` either it is one unnamed note, deeper headings inside", { #deep, deep[1].name }, { 1, nil })
     local plain = library.parse_notes({ "just text", "```", "code" }, "TUNALIB")
     t.eq("a file with no heading is one unnamed note, its unclosed block reaching its end", { plain[1].name, plain[1].blocks[1].to }, { nil, 3 })
     t.eq("and a block left open is said", select(2, library.parse_notes({ "```", "code" }, "TUNALIB")), "unclosed code block")

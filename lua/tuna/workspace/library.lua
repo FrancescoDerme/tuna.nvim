@@ -269,16 +269,13 @@ local function blocks_of(lines)
     return out, open ~= nil
 end
 
----The notes of a Markdown file's lines. Each heading of the shallowest level holding two or more
----starts one, named by its text, holding everything up to the next heading of that level or a
----shallower one (deeper headings included). A shallower heading is the file's title, or a
----part's, passed over with what it holds before the next note: `# Tips` over `## log2` and
----`## pragmas` is two notes, as are `# log2` and `# pragmas` alone. A file whose every level
----holds one heading is one note, named by the shallowest, and a file with no heading is one
----note, unnamed here (the caller names it after its file). A line holding `<marker>:` outside a
----code block is a directive, as in a snippet, written in an HTML comment so Markdown shows
----nothing of it; a `#` inside a block, or one with no text after it, starts no note. A note's
----name leaves out the backticks of its heading's inline code.
+---The notes of a Markdown file's lines. Each `##` heading starts one, named by its text, holding
+---everything up to the next `#` or `##` (deeper headings included). A `#` heading is the file's
+---title, or a part's, passed over with what it holds before the next note. A file with no `##`
+---is one note, named by its first `#` heading, else unnamed here (the caller names it after its
+---file). A line holding `<marker>:` outside a code block is a directive, as in a snippet, written
+---in an HTML comment so Markdown shows nothing of it; a `#` inside a block, or one with no text
+---after it, starts no note. A note's name leaves out the backticks of its heading's inline code.
 ---@param lines string[]
 ---@param marker string
 ---@return { name: string?, first: integer, lines: string[], needs: string[], blocks: table[] }[]
@@ -293,41 +290,25 @@ function M.parse_notes(lines, marker)
             coded[i] = true
         end
     end
-    local headings, per_level = {}, {}
+    -- The `#` and `##` headings: deeper ones are inside a note.
+    local starts, ends, title = {}, {}, nil
     for i, line in ipairs(lines) do
-        local hashes, text = line:match("^ ? ? ?(#+)%s+(.-)%s*$")
+        local hashes, text = line:match("^ ? ? ?(##?)%s+(.-)%s*$")
         -- A name is said and searched as plain text: `log2` in a heading names the note log2.
         text = text and text:gsub("%s+#+$", ""):gsub("`", "")
-        if not coded[i] and hashes and #hashes <= 6 and text ~= "" then
-            headings[#headings + 1] = { at = i, level = #hashes, name = text }
-            per_level[#hashes] = (per_level[#hashes] or 0) + 1
+        if not coded[i] and hashes and text ~= "" then
+            if #hashes == 2 then
+                starts[#starts + 1] = { at = i, name = text }
+            else
+                title = title or { at = i, name = text }
+            end
+            -- A note ends at the next `#` or `##`.
+            ends[#ends + 1] = i
         end
     end
-    -- The shallowest level of two or more, else, every level holding one, the shallowest.
-    local top
-    for level = 1, 6 do
-        if (per_level[level] or 0) >= 2 then
-            top = level
-            break
-        end
-    end
-    for level = 1, 6 do
-        if not top and per_level[level] then
-            top = level
-        end
-    end
-    local starts, ends = {}, {}
-    for _, h in ipairs(headings) do
-        if h.level == top then
-            starts[#starts + 1] = h
-        end
-        -- A note ends at the next heading of its level or a shallower one.
-        if h.level <= (top or 0) then
-            ends[#ends + 1] = h.at
-        end
-    end
+    -- With no `##`, the whole file is one note, named by its title.
     if #starts == 0 then
-        starts = { { at = 0 } }
+        starts, ends = { title or { at = 0 } }, {}
     end
     ---The last line of the note starting on line `at`.
     local function stop_of(at)

@@ -126,7 +126,7 @@ int lg(long long x) { return 63 - __builtin_clzll(x | 1); }
 ```
 ````
 
-Each section heading in a Markdown file starts a note.
+Each `##` heading in a Markdown file starts a note, and a `#` heading above them is a title.
 Notes can be searched and their code can be inserted in the current buffer, just like a snippet.
 
 ### Run modes and scaffolding

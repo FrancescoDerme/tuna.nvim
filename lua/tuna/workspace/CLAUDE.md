@@ -303,10 +303,11 @@ problems and remembering them. The rules that hold everywhere are in the root `C
   after `:Tuna lib` are ignored, so a mapping written with `snippet` or `search` still opens it.
   - **Notes** are the Markdown files of the library (`parse_notes`), read for every buffer
     whatever its extension (and never as source, a `.md` buffer included), for what needs no
-    program around it. A note starts at each heading of the shallowest level holding two or
-    more, so a lone `#` title over `##` notes is passed over while a file of `#` notes works
-    too; a file whose every level holds one heading is one note, and one with none is a note
-    named after its file, a name leaving out its heading's backticks (`log2` names it log2,
+    program around it. A note starts at each `##` heading and runs to the next `#` or `##`; a
+    `#` is a title, passed over. The level is fixed rather than read from the file's shape (the
+    shallowest level holding two, a title told apart by what it holds): such a rule is hard to
+    remember, and a note is renamed as its file grows from one note to two. A file with no `##`
+    is one note, named by its first `#`, else after its file, a name leaving out its heading's backticks (`log2` names it log2,
     which is what is typed, searched and named by `needs`). A `#` inside a code block is code
     (`blocks_of` finds the fences first), and directives sit in HTML comments, a trailing `-->`
     cut. A note whose every block names

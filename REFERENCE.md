@@ -357,8 +357,8 @@ While you type in the search box, `<Down>` and `<Up>` move the highlight through
 Only the code is inserted, re-indented to where the cursor is.
 
 Markdown files under `library.path` hold notes, offered whatever the current file's extension, unless every code block of a note names another language.
-A note starts at each heading of the shallowest level holding two or more, so a `#` title over `##` notes is passed over, and runs to the next heading of that level or a shallower one.
-A file whose every level holds one heading is one note, and a file with no heading is one note named after the file.
+A note starts at each `##` heading and runs to the next `#` or `##`, while `#` headings are used for titles.
+A file with no `##` heading is one note, named by its first `#` heading, or after the file when it has none.
 Its directives are written in an HTML comment, `<!-- TUNALIB: needs dsu -->`.
 `<CR>` in the note's pane inserts the code block under the cursor.
 From the search box or the list, `<CR>` inserts a note's code block if it contains only one, and does nothing for a note with none or several.
