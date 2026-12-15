@@ -257,9 +257,13 @@ The runner UI every run mode draws its rows on. The rules that hold everywhere a
   taking it off once one is made, would give the mapping back.
 - `close` (`<Esc>`, `<C-c>`, `q`, `Q`) is bound on every pane in **normal mode only**.
   `switch_window_keys` (default `<C-hjkl>`, a top-level option shared with widgets) also work in
-  insert mode and move from the cursor, as Vim's own window moves do (`focus_dir`): the pane
-  level with the cursor in that direction, else the nearest, so right from the selector's first
-  rows is Output; `st` is never a focus target. From insert mode typing carries on into a pane
+  insert mode and move as Vim's own window moves do (`focus_dir`): to a pane wholly past the
+  current one's edge, the one level with the cursor, else the nearest, so right from the
+  selector's first rows is Output, and a selector spanning a side split's width has nothing
+  right of it; `st` is never a focus target. It measures each pane's text area (`text_area`),
+  inside a float's border and short of a split's separator and statusline: splits share those
+  with the panes beside them, so their windows' extents overlap and the cursor's cell would be
+  level with two panes. From insert mode typing carries on into a pane
   whose buffer is modifiable (Input to Expected Output) and stops in one that is not: the buffer
   decides, not `writable_pane`, since on the build step those panes hold a compiler's words, and
   it is the buffer the key leaves the cursor in, moved or not: the zoom of a pane the grid omits

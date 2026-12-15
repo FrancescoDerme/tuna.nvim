@@ -3328,6 +3328,33 @@ function RunnerUI:update_status_line()
     surface.render(w.bufnr, self:status_lines())
 end
 
+---The cells a window's text takes on the screen, ends included: inside a float's border, and
+---short of a split's separator and statusline, which it shares with the panes beside it, so
+---no two panes' areas overlap and a cursor's cell lies in its own pane's alone.
+---@param winid integer
+---@return { winid: integer, top: integer, left: integer, bottom: integer, right: integer }
+local function text_area(winid)
+    local pos = api.nvim_win_get_position(winid)
+    local border = api.nvim_win_get_config(winid).border
+    ---Whether the border has edge `i` (2 the top, 8 the left), a list repeating to fill eight.
+    local function edge(i)
+        if type(border) ~= "table" or #border == 0 then
+            return 0
+        end
+        local c = border[(i - 1) % #border + 1]
+        c = type(c) == "table" and c[1] or c
+        return (c and c ~= "") and 1 or 0
+    end
+    local top, left = pos[1] + edge(2), pos[2] + edge(8)
+    return {
+        winid = winid,
+        top = top,
+        left = left,
+        bottom = top + api.nvim_win_get_height(winid) - 1,
+        right = left + api.nvim_win_get_width(winid) - 1,
+    }
+end
+
 ---@private
 ---Move focus to the nearest pane in direction `dir` ("h"/"j"/"k"/"l"), chosen by
 ---window geometry. Works for the floating (popup) interface too, where the
@@ -3339,14 +3366,7 @@ function RunnerUI:focus_dir(dir)
     for _, name in ipairs({ "tc", "so", "eo", "si", "se", "st" }) do
         local w = self.windows[name]
         if w and w.winid and api.nvim_win_is_valid(w.winid) then
-            local pos = api.nvim_win_get_position(w.winid)
-            local t = {
-                winid = w.winid,
-                top = pos[1],
-                left = pos[2],
-                bottom = pos[1] + api.nvim_win_get_height(w.winid) + 1,
-                right = pos[2] + api.nvim_win_get_width(w.winid) + 1,
-            }
+            local t = text_area(w.winid)
             -- The "Run" pane is a **read-out**, not a place to be: it holds no testcase,
             -- no keys of its own and nothing to select, so stepping into it only costs a
             -- press to step back out. It stays a possible *source* — a stray click or
@@ -3376,13 +3396,11 @@ function RunnerUI:focus_dir(dir)
         end
         return
     end
-    -- From the cursor, as Vim's own `<C-w>` moves are: the pane level with it in that
-    -- direction, else the nearest. The selector's cursor is on the row being looked at, so
-    -- moving right from the top rows reaches Output rather than the pane level with the
-    -- selector's middle.
-    local border = api.nvim_win_get_config(cur).border
-    local inset = (border and #border > 0 and border[1] ~= "") and 1 or 0
-    local row, col = from.top + inset + vim.fn.winline() - 1, from.left + inset + vim.fn.wincol() - 1
+    -- As Vim's own `<C-w>` moves are: to a pane wholly past the current one's edge in that
+    -- direction, the one level with the cursor, else the nearest. The selector's cursor is on
+    -- the row being looked at, so moving right from the top rows reaches Output rather than
+    -- the pane level with the selector's middle.
+    local row, col = from.top + vim.fn.winline() - 1, from.left + vim.fn.wincol() - 1
     ---How far `x` lies outside `[lo, hi]`.
     local function off(x, lo, hi)
         return x < lo and lo - x or (x > hi and x - hi or 0)
@@ -3391,14 +3409,14 @@ function RunnerUI:focus_dir(dir)
     for _, t in ipairs(targets) do
         if t.winid ~= cur then
             local along, across
-            if dir == "l" and t.left > col then
-                along, across = t.left - col, off(row, t.top, t.bottom)
-            elseif dir == "h" and t.right < col then
-                along, across = col - t.right, off(row, t.top, t.bottom)
-            elseif dir == "j" and t.top > row then
-                along, across = t.top - row, off(col, t.left, t.right)
-            elseif dir == "k" and t.bottom < row then
-                along, across = row - t.bottom, off(col, t.left, t.right)
+            if dir == "l" and t.left > from.right then
+                along, across = t.left - from.right, off(row, t.top, t.bottom)
+            elseif dir == "h" and t.right < from.left then
+                along, across = from.left - t.right, off(row, t.top, t.bottom)
+            elseif dir == "j" and t.top > from.bottom then
+                along, across = t.top - from.bottom, off(col, t.left, t.right)
+            elseif dir == "k" and t.bottom < from.top then
+                along, across = from.top - t.bottom, off(col, t.left, t.right)
             end
             local score = along and across * 1000 + along
             if score and (not bestscore or score < bestscore) then

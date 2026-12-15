@@ -739,6 +739,40 @@ for _, interface in ipairs({ "split", "popup" }) do
         ui.config.popup_ui.layout = layout
         vim.o.lines = lines
         ui:redraw_grid()
+    else
+        -- Splits have no border and share their separators and statuslines with the panes
+        -- beside them: a pane key reaches the pane next to it, level with the cursor, line
+        -- numbers or not, and nothing from the selector, which spans the board's width.
+        local names = {}
+        for name, w in pairs(ui.windows) do
+            if w.winid then
+                names[w.winid] = name
+            end
+        end
+        local function walk(nu)
+            local out = {}
+            for _, w in pairs(ui.windows) do
+                if w.winid then
+                    vim.wo[w.winid].number = nu
+                end
+            end
+            for _, step in ipairs({ { "si", "h" }, { "se", "l" }, { "se", "k" }, { "eo", "j" }, { "tc", "l" } }) do
+                vim.api.nvim_set_current_win(ui.windows[step[1]].winid)
+                ui:focus_dir(step[2])
+                out[#out + 1] = names[vim.api.nvim_get_current_win()]
+            end
+            return out
+        end
+        local numbered = {}
+        for winid in pairs(names) do
+            numbered[winid] = vim.wo[winid].number
+        end
+        local moves = { "se", "si", "so", "si", "tc" }
+        t.eq("split: a pane key reaches the pane beside it", { walk(false), walk(true) }, { moves, moves })
+        for winid, nu in pairs(numbered) do
+            vim.wo[winid].number = nu
+        end
+        vim.api.nvim_set_current_win(ui.windows.tc.winid)
     end
     -- A row reads `edited` for what is typed, not for the pane's own filling, which Vim reports
     -- as a change the first time the pane is entered after it.
