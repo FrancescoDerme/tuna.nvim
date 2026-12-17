@@ -187,10 +187,10 @@ t.eq("every problem, its attempts one row, and contest and nothing else, what is
 })
 
 local rows = {
-    { text = "A. Apples Round 7" },
-    { text = "B. Bananas Round 7" },
-    { text = "A. Cherries Round 8" },
-    { text = "Round 7" },
+    { name = "A. Apples", group = "Round 7", text = "A. Apples Round 7" },
+    { name = "B. Bananas", group = "Round 7", text = "B. Bananas Round 7" },
+    { name = "A. Cherries", group = "Round 8", text = "A. Cherries Round 8" },
+    { name = "Round 7", contest = "Round 7", text = "Round 7" },
 }
 t.eq("nothing typed shows every row", s.rank(rows, "  "), { 1, 2, 3, 4 })
 t.eq("a search matches the name", s.rank(rows, "bananas"), { 2 })
@@ -198,20 +198,33 @@ t.eq("and the contest, in either case and word order", s.rank(rows, "CHERR 8"), 
 t.eq("a contest's own row ranks first for its name", s.rank(rows, "round 7")[1], 4)
 t.eq("what matches nothing shows nothing", s.rank(rows, "zzz"), {})
 local tagged_rows = {
-    { text = "Dynamic Paths Round 7", tags = {} },
-    { text = "Dp on trees Round 7", tags = {} },
-    { text = "Boxes Round 8 interval DP", tags = { "interval DP" } },
-    { text = "Coins Round 8 dp greedy", tags = { "dp", "greedy" } },
+    { name = "Dynamic Paths", group = "Round 7", text = "Dynamic Paths Round 7", tags = {} },
+    { name = "Dp on trees", group = "Round 7", text = "Dp on trees Round 7", tags = {} },
+    { name = "Boxes", group = "Round 8", text = "Boxes Round 8 interval DP", tags = { "interval DP" } },
+    { name = "Coins", group = "Round 8", text = "Coins Round 8 dp greedy", tags = { "dp", "greedy" } },
 }
 local by_tag = s.rank(tagged_rows, "dp")
-local tagged_first = { by_tag[1], by_tag[2] }
-table.sort(tagged_first)
-t.eq("a row tagged with what is typed comes before names it scatters over", { tagged_first, by_tag[3], by_tag[4] }, { { 3, 4 }, 2, 1 })
+local tagged_next = { by_tag[2], by_tag[3] }
+table.sort(tagged_next)
+t.eq("a row tagged with what is typed comes before names it scatters over, after a name it starts", { by_tag[1], tagged_next, by_tag[4] }, { 2, { 3, 4 }, 1 })
 t.eq("whatever matches the name better", s.rank(tagged_rows, "greedy dp")[1], 4)
 t.eq("a word typed lifts a tag only where it starts a word of it", s.rank({
-    { text = "Sum 2263 math", tags = { "math" } },
-    { text = "A. Arrays 2263", tags = {} },
+    { name = "Sum", group = "2263", text = "Sum 2263 math", tags = { "math" } },
+    { name = "A. Arrays", group = "2263", text = "A. Arrays 2263", tags = {} },
 }, "2263 a")[1], 2)
+t.eq("a name the words typed start comes before a tag one of them starts", s.rank({
+    { name = "I. Antennas", group = "Southwestern Regional", text = "I. Antennas Southwestern Regional segment tree", tags = { "segment tree" } },
+    { name = "K. Tree Heist", group = "Subregional", text = "K. Tree Heist Subregional", tags = {} },
+}, "tree heist")[1], 2)
+t.eq("a word starting a word of its contest lifts a row too", s.rank({
+    { name = "Tree", group = "Southwest Invitational Series", text = "Tree Southwest Invitational Series", tags = {} },
+    { name = "Tree Heist", group = "Swiss Subregional", text = "Tree Heist Swiss Subregional", tags = {} },
+}, "swiss tree")[1], 2)
+t.eq("and of names alike, the one with fewer words besides those typed", s.rank({
+    { name = "B. Cut by GCD", group = "Round 4", text = "B. Cut by GCD Round 4", tags = {} },
+    { name = "C. GCD Treasury", group = "Round 5", text = "C. GCD Treasury Round 5", tags = {} },
+    { name = "D. GCD", group = "Subregional", text = "D. GCD Subregional gcd range queries", tags = { "gcd", "range queries" } },
+}, "gcd"), { 3, 2, 1 })
 
 -- A group naming its judge twice reads as the contest, and is still found by the judge.
 local round = "Codeforces - Codeforces Round 9"
@@ -400,8 +413,8 @@ t.eq("a search finds a problem by a file's name, its name without the extension 
     found("GEN kiwis"),
 }, { { "Kiwis" }, { "Kiwis" }, { "Kiwis" }, { "Kiwis" } })
 t.eq("a word naming a file lifts its problem over names it scatters over", { found("main")[1], s.rank({
-    { text = "Gen Zeta Round 1", named = {} },
-    { text = "Zeta Round 9", named = { gen = true } },
+    { name = "Green Zeta", group = "Round 1", text = "Green Zeta Round 1", named = {} },
+    { name = "Zeta", group = "Round 9", text = "Zeta Round 9", named = { gen = true } },
 }, "gen zeta")[1] }, { "Kiwis", 2 })
 t.eq("never a part of a file's name, nor its letters scattered", { found("gener"), found("gen.c"), found("mn2cp") }, { {}, {}, {} })
 

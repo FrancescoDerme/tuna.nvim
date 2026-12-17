@@ -206,8 +206,11 @@ problems and remembering them. The rules that hold everywhere are in the root `C
   `downloaded_contests_directory`, up to the first modifier other than `$(HOME)` and `$(CWD)`,
   so where it looks takes no option and leaves out what sits beside them (a snippet folder).
   `walk` finds the
-  sidecars off the main loop (`fs_scandir`, then `read_async`), bounded by `search.max_entries`,
-  not following symlinks. The picker opens before it, empty, and the rows arrive through
+  sidecars on a thread of libuv's pool (`uv.new_work`), one blocking pass handing back its
+  data as mpack, bounded by `search.max_entries`, not following symlinks: a callback per
+  directory on the main loop costs twice as long, the slowest part of opening the picker. The
+  thread's function sees nothing of `search.lua`, so it requires and calls nothing of tuna's.
+  The walk starts first and the picker opens while it runs, empty, the rows arriving through
   `widgets.menu_items`: opened after the walk, a frame with nothing on it goes by when it
   replaces the board, and what is typed meanwhile lands on the buffer underneath.
   Nothing is cached: a walk is cheap and an index could go stale. What the walk has to say
@@ -238,21 +241,28 @@ problems and remembering them. The rules that hold everywhere are in the root `C
     recent first (`recent`'s lists), then by path. `rank` is `matchfuzzy` over
     `name group tags`, the whole group, so typing a judge still finds a row whose
     `judges.label` left it out, then lifts a row by the typed words that **start a word** of
-    one of its tags: a word found anywhere in a tag let the `a` of `2263 a` lift every tag
-    holding an a over the problem named A.
+    its name, its group or one of its tags: a word found anywhere in a tag let the `a` of
+    `2263 a` lift every tag holding an a over the problem named A. More words lifting come
+    first, then more of them by the row's own name (a contest's is its group), then fewer
+    words of that name left untyped: lifted by tags alone, the problem tagged `segment tree`
+    would come before the one named `Tree Heist` for `tree heist`, and the matcher, which
+    charges for every character after the match, puts `B. Cut by GCD` over `D. GCD`, whose
+    tags make its text longer.
   - **A problem is found by its files** (`named`: each one's name, its name without the
     extension, its role, `solution` for a solution): a word naming one is taken out of what
     that row fuzzy-matches and lifts it as a tag does. Only a whole word names a file: file
     names in the fuzzy text, or a prefix, would answer letters typed for a name on every row
     (each has a `main.cpp`, and `b` starts every `brute.cpp`). Rows are grouped by the words
-    left to them, one `matchfuzzy` per group, and ordered by lifts, then fewer words left,
-    then match order. Nearly every row is in the whole query's group, so a keystroke costs
-    what it did before files counted: a row allocates nothing unless a word names a file of
-    it, and tags are checked only on the rows matched.
+    left to them, one `matchfuzzy` per group, and ordered by lifts, then the name's two
+    tie-breaks above, then fewer words left, then match order. Nearly every row is in the whole query's group,
+    so a keystroke costs what it did before files counted: a row allocates nothing unless a
+    word names a file of it, and names, groups and tags are checked only on the rows matched.
   - **`catalogue` asks what a file is once per name** (`kind_of`), for the whole walk: every
     name in every folder is classified (helper, header, source), folders repeat the same few
     names, and the answer goes through Vimscript and, for a build with no extension, an
     uncached `vim.filetype.match`: asked per file, it costs over a second for 3000 problems.
+    `recent.ignored` is asked per folder, not per file, for the same reason (it normalizes
+    every ignored directory on each call).
   - **Tags are read from the sidecar** (its `tags` section, see `lua/tuna/problem/CLAUDE.md`),
     not the sources: the walk reads sidecars only, and a source per problem would be a read
     for every solution.

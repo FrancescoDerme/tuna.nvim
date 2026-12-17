@@ -29,6 +29,7 @@ local M = {}
 ---  name, its name without the extension and its role (`main2.cpp`, `main2`, `solution`)
 ---@field path string what picking a problem opens: a solution, else one of its files; a
 ---  contest's directory
+---@field group string? a problem's contest, as downloaded
 ---@field label string? a problem's contest, as the judge names it
 ---@field contest string? the contest's name, on a contest's row
 ---@field members tuna.SearchRow[]? a contest's problems, in file order
@@ -45,22 +46,58 @@ local function root_of(path)
     return utils.normalize_path(utils.expand_home(dir and dir ~= "" and dir or "."), uv.cwd())
 end
 
----Read `path` off the main loop.
----@param path string
----@param cb fun(content: string?)
-local function read_async(path, cb)
-    uv.fs_open(path, "r", 438, function(_, fd)
-        if not fd then
-            return cb(nil)
+---The walk itself, run on a thread of libuv's pool: one blocking pass there costs a fraction of
+---a callback per directory on the main loop, which a thousand problem folders make the slowest
+---part of opening the picker. It sees nothing of this file (a thread gets the function's code
+---alone), so it takes and gives back its data packed, and its errors end the walk with nothing.
+---@param packed string `{ roots, skips, max, store }`, mpack
+---@return string `{ found, truncated }`, mpack
+local function walk_thread(packed)
+    local tuv, mpack = vim.uv, vim.mpack
+    local job = mpack.decode(packed)
+    local found, seen, used, truncated = {}, {}, 0, false
+    local function visit(dir)
+        if seen[dir] then
+            return
         end
-        uv.fs_fstat(fd, function(_, stat)
-            uv.fs_read(fd, stat and stat.size or 0, 0, function(_, content)
-                uv.fs_close(fd, function()
-                    cb(content)
-                end)
-            end)
-        end)
+        seen[dir] = true
+        local handle = tuv.fs_scandir(dir)
+        local names, has = {}, false
+        while handle do
+            local name, typ = tuv.fs_scandir_next(handle)
+            if not name then
+                break
+            end
+            used = used + 1
+            if typ == "directory" then
+                if used > job.max then
+                    truncated = true
+                elseif name:sub(1, 1) ~= "." and not job.skips[name] then
+                    visit(dir .. "/" .. name)
+                end
+            else
+                names[#names + 1] = name
+                has = has or name == job.store
+            end
+        end
+        if has then
+            local fd = tuv.fs_open(dir .. "/" .. job.store, "r", 438)
+            if fd then
+                local stat = tuv.fs_fstat(fd)
+                local content = stat and tuv.fs_read(fd, stat.size, 0)
+                tuv.fs_close(fd)
+                if content then
+                    found[#found + 1] = { dir = dir, names = names, content = content }
+                end
+            end
+        end
+    end
+    local ok = pcall(function()
+        for _, root in ipairs(job.roots) do
+            visit(root)
+        end
     end)
+    return mpack.encode({ found = ok and found or {}, truncated = truncated })
 end
 
 ---Find the sidecars under `roots` off the main loop, and call `done` on it with each one's
@@ -74,58 +111,20 @@ local function walk(roots, cfg, done)
     for _, name in ipairs(cfg.clean.skip_directories or {}) do
         skips[name] = true
     end
-    local found, seen, used, pending, truncated = {}, {}, 0, 0, false
-    local store_name = sidecar.name()
-
-    local function settle()
-        pending = pending - 1
-        if pending == 0 then
-            vim.schedule(function()
-                done(found, truncated)
-            end)
-        end
-    end
-
-    local function visit(dir)
-        if seen[dir] then
-            return
-        end
-        seen[dir] = true
-        pending = pending + 1
-        uv.fs_scandir(dir, function(_, handle)
-            local names = {}
-            while handle do
-                local name, typ = uv.fs_scandir_next(handle)
-                if not name then
-                    break
-                end
-                used = used + 1
-                if typ == "directory" then
-                    if used > cfg.search.max_entries then
-                        truncated = true
-                    elseif name:sub(1, 1) ~= "." and not skips[name] then
-                        visit(dir .. "/" .. name)
-                    end
-                else
+    local work = uv.new_work(walk_thread, function(packed)
+        vim.schedule(function()
+            local out = vim.mpack.decode(packed)
+            for _, f in ipairs(out.found) do
+                local names = {}
+                for _, name in ipairs(f.names) do
                     names[name] = true
                 end
+                f.names = names
             end
-            if names[store_name] then
-                pending = pending + 1
-                read_async(dir .. "/" .. store_name, function(content)
-                    if content then
-                        found[#found + 1] = { dir = dir, names = names, content = content }
-                    end
-                    settle()
-                end)
-            end
-            settle()
+            done(out.found, out.truncated)
         end)
-    end
-
-    for _, root in ipairs(roots) do
-        visit(root)
-    end
+    end)
+    work:queue(vim.mpack.encode({ roots = roots, skips = skips, max = cfg.search.max_entries, store = sidecar.name() }))
 end
 
 ---A contest's directory: the folder holding its problems as files, else the one holding its
@@ -152,25 +151,35 @@ local function words_of(query)
     return vim.split(vim.trim(query:lower()), "%s+", { trimempty = true })
 end
 
----Whether a typed word starts one of the words of `tag`, in either case: `dp` is in
----`interval DP` and `bin` in `binary search`, but `a` is not in `math`, as a word typed for a
----name would otherwise lift every tag holding its letter.
+---Whether a typed word starts one of the words of `text`: `dp` is in `interval dp` and `bin`
+---in `binary search`, but `a` is not in `math`, as a word typed for a name would otherwise
+---lift every row holding its letter.
+---@param text string lowercase
+---@param word string lowercase
+---@return boolean
+local function starts_word(text, word)
+    local from = 1
+    while true do
+        local at = text:find(word, from, true)
+        if not at then
+            return false
+        end
+        if at == 1 or not text:sub(at - 1, at - 1):match("%w") then
+            return true
+        end
+        from = at + 1
+    end
+end
+
+---Whether a typed word starts one of the words of `tag`, in either case.
 ---@param tag string
 ---@param words string[] lowercase
 ---@return boolean
 local function tag_matched(tag, words)
     tag = tag:lower()
     for _, word in ipairs(words) do
-        local from = 1
-        while true do
-            local at = tag:find(word, from, true)
-            if not at then
-                break
-            end
-            if at == 1 or not tag:sub(at - 1, at - 1):match("%w") then
-                return true
-            end
-            from = at + 1
+        if starts_word(tag, word) then
+            return true
         end
     end
     return false
@@ -232,6 +241,11 @@ local function catalogue(found, cfg)
         return k
     end
 
+    -- A file lies under an ignored directory when its folder does, so the folder is asked,
+    -- once: asked per file, it is most of what building the rows costs.
+    found = vim.tbl_filter(function(f)
+        return not recent.ignored(f.dir)
+    end, found)
     local rows, groups, group_of = {}, {}, {}
     for _, f in ipairs(found) do
         local store = sidecar.decode(f.content) or {}
@@ -267,7 +281,7 @@ local function catalogue(found, cfg)
         local problems, keys = {}, {}
         for _, base in ipairs(bases) do
             local task = tasks[base]
-            if type(task) == "table" and not recent.ignored(f.dir .. "/" .. base) then
+            if type(task) == "table" then
                 local key = sidecar.identity(task) or base
                 if not problems[key] then
                     problems[key], keys[#keys + 1] = { solutions = {} }, key
@@ -296,7 +310,7 @@ local function catalogue(found, cfg)
                 elseif k.source and #keys == 1 and tasks[base] == nil then
                     take = true
                 end
-                if take and not recent.ignored(f.dir .. "/" .. base) then
+                if take then
                     if k.helper or k.header then
                         others[#others + 1] = base
                         keeps = keeps or tagged_here
@@ -345,6 +359,7 @@ local function catalogue(found, cfg)
                     files = files,
                     named = named,
                     path = f.dir .. "/" .. opens,
+                    group = group,
                     label = group and judges.label(group) or nil,
                     url = p.url,
                 }
@@ -405,11 +420,14 @@ end
 ---else those whose name, contest and tags fuzzy-match the words that name none of their files,
 ---the words in any order. A word names a file when it is the file's name, that name without
 ---its extension or its role, whole (`main2.cpp`, `gen`, `generator`), never a part of one, as
----`b` would otherwise find every problem with a `brute.cpp`. A row with a file a word names, or
----a tag a word starts a word of, comes first, more such words first, then the best match: a
----tag is written to be searched for, where letters scattered over a name match by chance, and
----`dp` would otherwise rank every name with a d before a p over the problem tagged
----`interval dp`.
+---`b` would otherwise find every problem with a `brute.cpp`. A word lifts a row when it names
+---a file of it or starts a word of its name, its contest or a tag, and rows lifted by more
+---words come first: letters scattered over a name match by chance, and `dp` would otherwise
+---rank every name with a d before a p over the problem tagged `interval dp`. Of rows lifted
+---alike, those lifted more by their own name come first (a contest's is its whole group), so
+---`tree heist` finds the problem of that name before one tagged `segment tree`, then those
+---whose name has fewer words besides the ones typed, so `gcd` finds `D. GCD` before
+---`B. Cut by GCD`; then those with fewer words left to chance, then the best match.
 ---@param rows tuna.SearchRow[]
 ---@param query string
 ---@return integer[]
@@ -444,29 +462,57 @@ local function rank(rows, query)
         end
         table.insert(by_rest[key], { text = r.text, idx = i })
     end
-    local found, hits, fewer, place = {}, {}, {}, {}
+    local found, hits, owned, spare, fewer, place = {}, {}, {}, {}, {}, {}
     for _, key in ipairs(rests) do
         -- A group every word names a file of is all found, as exact as a match gets.
         local matched = key == "" and by_rest[key] or vim.fn.matchfuzzy(by_rest[key], key, { key = "text" })
         for pos, k in ipairs(matched) do
-            local r, n = rows[k.idx], #words - left[key]
+            local r, n, own = rows[k.idx], #words - left[key], 0
+            local called = (r.contest and r.text or r.name or ""):lower()
+            local group = (r.group or ""):lower()
             for _, word in ipairs(words) do
                 if not (r.named and r.named[word]) then
-                    for _, tag in ipairs(r.tags or {}) do
-                        if tag_matched(tag, { word }) then
-                            n = n + 1
-                            break
+                    if starts_word(called, word) then
+                        n, own = n + 1, own + 1
+                    elseif starts_word(group, word) then
+                        n = n + 1
+                    else
+                        for _, tag in ipairs(r.tags or {}) do
+                            if starts_word(tag:lower(), word) then
+                                n = n + 1
+                                break
+                            end
                         end
                     end
                 end
             end
-            found[#found + 1], hits[k.idx], fewer[k.idx], place[k.idx] = k.idx, n, left[key], pos
+            -- The words of its name that nothing typed starts, which a name lifting a row
+            -- breaks ties by: `gcd` is more of `D. GCD` than of `B. Cut by GCD`.
+            local rest = 0
+            if own > 0 then
+                for part in called:gmatch("%w+") do
+                    local typed = false
+                    for _, word in ipairs(words) do
+                        typed = typed or part:sub(1, #word) == word
+                    end
+                    rest = rest + (typed and 0 or 1)
+                end
+            end
+            found[#found + 1], hits[k.idx], owned[k.idx], spare[k.idx] = k.idx, n, own, rest
+            fewer[k.idx], place[k.idx] = left[key], pos
         end
     end
-    -- More words lifting a row first, then fewer words left to chance, then the best match.
+    -- More words lifting a row first, then more of them by its name, then less of its name
+    -- left untyped, then fewer words left to chance, then the best match.
     table.sort(found, function(a, b)
         if hits[a] ~= hits[b] then
             return hits[a] > hits[b]
+        end
+        if owned[a] ~= owned[b] then
+            return owned[a] > owned[b]
+        end
+        if spare[a] ~= spare[b] then
+            return spare[a] < spare[b]
         end
         if fewer[a] ~= fewer[b] then
             return fewer[a] < fewer[b]
@@ -540,7 +586,35 @@ function M.open(bufnr)
     end
     local recent = require("tuna.workspace.recent")
     local widgets = require("tuna.ui.widgets")
-    local id = widgets.menu(
+    local id
+    -- Started before the picker is built, so the walk's thread runs while the picker is.
+    -- Its rows land on a later tick, the picker up by then.
+    walk(roots, cfg, function(found, truncated)
+        rows = catalogue(found, cfg)
+        local closed = widgets.menu_items(
+            id,
+            vim.tbl_map(function(r)
+                return r.name
+            end, rows)
+        )
+        local function say()
+            if truncated then
+                utils.notify(("search: stopped after %d entries, so only part was searched."):format(cfg.search.max_entries), "WARN")
+            end
+            if #rows == 0 then
+                utils.notify("search: nothing found, only problems downloaded or submitted with tuna are listed.", "WARN")
+            end
+        end
+        -- No rows close the picker, and what the walk has to say then waits for the insert mode
+        -- the picker leaves, or it is gone before it can be read. A picker left open, or one
+        -- already dismissed, says it at once.
+        if closed then
+            widgets.after_insert(say)
+        else
+            say()
+        end
+    end)
+    id = widgets.menu(
         {},
         nil,
         function(idx)
@@ -578,31 +652,6 @@ function M.open(bufnr)
             },
         }
     )
-    walk(roots, cfg, function(found, truncated)
-        rows = catalogue(found, cfg)
-        local closed = widgets.menu_items(
-            id,
-            vim.tbl_map(function(r)
-                return r.name
-            end, rows)
-        )
-        local function say()
-            if truncated then
-                utils.notify(("search: stopped after %d entries, so only part was searched."):format(cfg.search.max_entries), "WARN")
-            end
-            if #rows == 0 then
-                utils.notify("search: nothing found, only problems downloaded or submitted with tuna are listed.", "WARN")
-            end
-        end
-        -- No rows close the picker, and what the walk has to say then waits for the insert mode
-        -- the picker leaves, or it is gone before it can be read. A picker left open, or one
-        -- already dismissed, says it at once.
-        if closed then
-            widgets.after_insert(say)
-        else
-            say()
-        end
-    end)
 end
 
 M._test = { root_of = root_of, catalogue = catalogue, rank = rank, panes_of = panes_of }
